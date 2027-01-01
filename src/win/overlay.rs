@@ -177,15 +177,15 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let overlay = &mut mgr.overlays[idx];
                 if overlay.prev_btn_rect.contains(client_x, client_y) {
                     media::prev_track(&mgr.media_state);
-                    mgr.media_state = media::query_media_session(true, true);
+                    mgr.refresh_media();
                     mgr.render_all();
                 } else if overlay.play_pause_btn_rect.contains(client_x, client_y) {
                     media::play_pause(&mgr.media_state);
-                    mgr.media_state = media::query_media_session(true, true);
+                    mgr.refresh_media();
                     mgr.render_all();
                 } else if overlay.next_btn_rect.contains(client_x, client_y) {
                     media::next_track(&mgr.media_state);
-                    mgr.media_state = media::query_media_session(true, true);
+                    mgr.refresh_media();
                     mgr.render_all();
                 } else if overlay.open_spotify_rect.contains(client_x, client_y) {
                     media::open_spotify();
@@ -247,7 +247,10 @@ impl WidgetOverlayManager {
             let _ = f::RegisterClassExW(&wnd_class);
         }
 
-        let media_state = media::query_media_session(true, true);
+        let media_state = media::query_media_session(
+            settings.music_spotify_preferred,
+            settings.music_general_media,
+        );
 
         Ok(Self {
             instance,
@@ -281,6 +284,7 @@ impl WidgetOverlayManager {
         if !self.settings.enabled {
             self.destroy_all();
         } else {
+            self.refresh_media();
             self.schedule_next_tick();
             self.render_all();
         }
@@ -426,12 +430,11 @@ impl WidgetOverlayManager {
         // When seconds are enabled: wake up every 1000ms.
         // When seconds are disabled: calculate milliseconds until the exact next minute boundary!
         // This ensures effectively 0% idle CPU and ZERO wakeups between minutes!
-        let elapse_ms = if self.settings.clock_seconds {
-            1000
-        } else {
-            let ms_remaining = (60 - st.wSecond as u32) * 1000 - st.wMilliseconds as u32 + 25;
-            ms_remaining.max(250)
-        };
+        let elapse_ms = core::widget_tick_delay_ms(
+            self.settings.clock_seconds,
+            st.wSecond,
+            st.wMilliseconds,
+        );
 
         unsafe {
             f::KillTimer(first_hwnd, TIMER_ID_TICK);
@@ -447,20 +450,29 @@ impl WidgetOverlayManager {
         }
     }
 
+    fn refresh_media(&mut self) {
+        self.media_state = media::query_media_session(
+            self.settings.music_spotify_preferred,
+            self.settings.music_general_media,
+        );
+    }
+
     pub fn on_minute_tick(&mut self) {
         if self.suspended {
             return;
         }
         self.render_all();
+        // SetTimer is periodic; recompute the delay so seconds-off mode stays on minute boundaries.
+        self.schedule_next_tick();
     }
 
     pub fn on_media_tick(&mut self) {
         if self.suspended {
             return;
         }
-        let updated = media::query_media_session(true, true);
-        if updated != self.media_state {
-            self.media_state = updated;
+        let previous = self.media_state.clone();
+        self.refresh_media();
+        if self.media_state != previous {
             self.render_all();
         }
     }
@@ -1121,15 +1133,22 @@ unsafe fn draw_alpha_text(
 
             let final_alpha = (alpha_text + alpha_shadow).clamp(0.0, 1.0);
             if final_alpha > 0.001 {
-                let out_r = ((cr * alpha_text).clamp(0.0, 255.0)) as u32;
-                let out_g = ((cg * alpha_text).clamp(0.0, 255.0)) as u32;
-                let out_b = ((cb * alpha_text).clamp(0.0, 255.0)) as u32;
-                let out_a = ((final_alpha * 255.0).clamp(0.0, 255.0)) as u32;
+                let src_r = (cr * alpha_text).clamp(0.0, 255.0);
+                let src_g = (cg * alpha_text).clamp(0.0, 255.0);
+                let src_b = (cb * alpha_text).clamp(0.0, 255.0);
+                let dst = *pixels.add(dst_row + x as usize);
+                let dst_a = ((dst >> 24) & 0xFF) as f32 / 255.0;
+                let dst_r = ((dst >> 16) & 0xFF) as f32;
+                let dst_g = ((dst >> 8) & 0xFF) as f32;
+                let dst_b = (dst & 0xFF) as f32;
+                let inv = 1.0 - final_alpha;
+                let out_a = ((final_alpha + dst_a * inv) * 255.0).clamp(0.0, 255.0) as u32;
+                let out_r = (src_r + dst_r * inv).clamp(0.0, 255.0) as u32;
+                let out_g = (src_g + dst_g * inv).clamp(0.0, 255.0) as u32;
+                let out_b = (src_b + dst_b * inv).clamp(0.0, 255.0) as u32;
 
                 let px_out = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
                 *pixels.add(dst_row + x as usize) = px_out;
-            } else {
-                *pixels.add(dst_row + x as usize) = 0;
             }
         }
     }
