@@ -587,6 +587,58 @@ fn flag(value: bool) -> &'static str {
 fn yes(value: &str) -> bool {
     value == "1" || value == "true"
 }
+
+/// Case-insensitive title match used by the library search box.
+pub fn title_matches_search(title: &str, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    needle.is_empty() || title.to_lowercase().contains(&needle)
+}
+
+/// Delay until the next overlay clock redraw.
+/// Seconds-on uses a 1s cadence. Seconds-off waits until the next minute boundary.
+pub fn widget_tick_delay_ms(clock_seconds: bool, second: u16, millis: u16) -> u32 {
+    if clock_seconds {
+        1000
+    } else {
+        let second = u32::from(second.min(59));
+        let millis = u32::from(millis.min(999));
+        ((60 - second) * 1000)
+            .saturating_sub(millis)
+            .saturating_add(25)
+            .max(250)
+    }
+}
+
+impl Settings {
+    /// Toggle a named playback/import policy. Accepts both UI and internal key spellings.
+    pub fn toggle_named(&mut self, key: &str) -> bool {
+        match key {
+            "pause_fullscreen" | "fullscreen" => {
+                self.pause_fullscreen = !self.pause_fullscreen;
+            }
+            "pause_maximized" | "maximized" => {
+                self.pause_maximized = !self.pause_maximized;
+            }
+            "pause_battery" | "battery" => {
+                self.pause_battery = !self.pause_battery;
+            }
+            "pause_saver" | "saver" => {
+                self.pause_saver = !self.pause_saver;
+            }
+            "pause_remote" | "remote" => {
+                self.pause_remote = !self.pause_remote;
+            }
+            "adaptive" => {
+                self.adaptive = !self.adaptive;
+            }
+            "fit" => {
+                self.fit = !self.fit;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
 fn opt_num<T: std::str::FromStr>(s: Option<&&str>, default: T) -> T {
     s.and_then(|s| s.parse().ok()).unwrap_or(default)
 }
@@ -968,6 +1020,39 @@ mod tests {
     fn extension_filter() {
         assert!(supported_extension(Path::new("x.MP4")));
         assert!(!supported_extension(Path::new("script.exe")));
+    }
+    #[test]
+    fn search_query_matches_titles() {
+        assert!(title_matches_search("Night City", ""));
+        assert!(title_matches_search("Night City", "  night "));
+        assert!(!title_matches_search("Night City", "forest"));
+    }
+    #[test]
+    fn widget_tick_waits_for_minute_boundary() {
+        assert_eq!(widget_tick_delay_ms(true, 12, 400), 1000);
+        assert_eq!(widget_tick_delay_ms(false, 0, 0), 60_025);
+        assert_eq!(widget_tick_delay_ms(false, 45, 0), 15_025);
+        assert_eq!(widget_tick_delay_ms(false, 59, 900), 250);
+    }
+    #[test]
+    fn named_settings_toggles_accept_ui_keys() {
+        let mut settings = Settings::default();
+        assert!(settings.pause_fullscreen);
+        assert!(settings.toggle_named("pause_fullscreen"));
+        assert!(!settings.pause_fullscreen);
+        assert!(settings.toggle_named("fullscreen"));
+        assert!(settings.pause_fullscreen);
+        assert!(settings.toggle_named("pause_maximized"));
+        assert!(settings.pause_maximized);
+        assert!(settings.toggle_named("pause_battery"));
+        assert!(settings.pause_battery);
+        assert!(settings.toggle_named("pause_saver"));
+        assert!(!settings.pause_saver);
+        assert!(settings.toggle_named("pause_remote"));
+        assert!(!settings.pause_remote);
+        assert!(settings.toggle_named("adaptive"));
+        assert!(!settings.adaptive);
+        assert!(!settings.toggle_named("not-a-setting"));
     }
     #[test]
     fn malformed_falls_back() {

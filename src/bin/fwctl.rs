@@ -1,5 +1,7 @@
 //! Console companion. It never starts another wallpaper playback engine.
+#[cfg(windows)]
 use featherwall::{core, importer};
+#[cfg(windows)]
 use std::path::PathBuf;
 
 #[cfg(windows)]

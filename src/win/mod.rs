@@ -424,18 +424,17 @@ fn launch_gui(root: PathBuf) -> Result<(), String> {
     ui_state.theme.apply_to_window(hwnd);
 
     let monitor_list = desktop::monitors();
-    let widgets_overlay = match overlay::WidgetOverlayManager::new(instance, library.widgets.clone()) {
-        Ok(mgr) => {
-            let mut boxed = Box::new(mgr);
-            boxed.register_global();
-            boxed.sync_monitors(&monitor_list);
-            Some(boxed)
-        }
-        Err(err) => {
-            logfile(&root, &format!("Failed to initialize widget overlay: {err}"));
-            None
-        }
-    };
+    let widgets_overlay =
+        match overlay::WidgetOverlayManager::new(instance, library.widgets.clone()) {
+            Ok(mgr) => Some(Box::new(mgr)),
+            Err(err) => {
+                logfile(
+                    &root,
+                    &format!("Failed to initialize widget overlay: {err}"),
+                );
+                None
+            }
+        };
 
     let app = App {
         hwnd,
@@ -480,6 +479,7 @@ fn launch_gui(root: PathBuf) -> Result<(), String> {
         if let Some(app) = cell.borrow_mut().as_mut() {
             if let Some(mgr) = app.widgets_overlay.as_mut() {
                 mgr.register_global();
+                mgr.sync_monitors(&app.monitor_list);
             }
             app.initialize_ui();
             app.register_notifications();
@@ -1405,6 +1405,7 @@ impl App {
                     worker_progress: self.worker_progress,
                     worker_status: &self.worker_status,
                     widgets: &self.library.widgets,
+                    settings: &self.library.settings,
                 };
 
                 ui::views::render_shell(
@@ -1521,39 +1522,14 @@ impl App {
                 }
             }
             UiAction::ToggleSetting(key) => {
-                match key {
-                    "fullscreen" => {
-                        self.library.settings.pause_fullscreen =
-                            !self.library.settings.pause_fullscreen;
-                        self.evaluate_suspension();
+                if self.library.settings.toggle_named(key) {
+                    match key {
+                        "adaptive" => self.rebuild_surfaces(),
+                        "fit" => {}
+                        _ => self.evaluate_suspension(),
                     }
-                    "maximized" => {
-                        self.library.settings.pause_maximized =
-                            !self.library.settings.pause_maximized;
-                        self.evaluate_suspension();
-                    }
-                    "battery" => {
-                        self.library.settings.pause_battery = !self.library.settings.pause_battery;
-                        self.evaluate_suspension();
-                    }
-                    "saver" => {
-                        self.library.settings.pause_saver = !self.library.settings.pause_saver;
-                        self.evaluate_suspension();
-                    }
-                    "remote" => {
-                        self.library.settings.pause_remote = !self.library.settings.pause_remote;
-                        self.evaluate_suspension();
-                    }
-                    "adaptive" => {
-                        self.library.settings.adaptive = !self.library.settings.adaptive;
-                        self.rebuild_surfaces();
-                    }
-                    "fit" => {
-                        self.library.settings.fit = !self.library.settings.fit;
-                    }
-                    _ => {}
+                    self.persist();
                 }
-                self.persist();
             }
             UiAction::CleanCache => {
                 self.cleanup_cache();
@@ -1604,6 +1580,13 @@ impl App {
             }
             UiAction::ToggleClock24h => {
                 self.library.widgets.clock_24h = !self.library.widgets.clock_24h;
+                if let Some(mgr) = &mut self.widgets_overlay {
+                    mgr.update_settings(&self.library.widgets);
+                }
+                self.persist();
+            }
+            UiAction::SetClock24Hour(enabled) => {
+                self.library.widgets.clock_24h = enabled;
                 if let Some(mgr) = &mut self.widgets_overlay {
                     mgr.update_settings(&self.library.widgets);
                 }
@@ -1687,14 +1670,16 @@ impl App {
                 self.persist();
             }
             UiAction::ToggleMusicSpotifyPreferred => {
-                self.library.widgets.music_spotify_preferred = !self.library.widgets.music_spotify_preferred;
+                self.library.widgets.music_spotify_preferred =
+                    !self.library.widgets.music_spotify_preferred;
                 if let Some(mgr) = &mut self.widgets_overlay {
                     mgr.update_settings(&self.library.widgets);
                 }
                 self.persist();
             }
             UiAction::ToggleMusicGeneralMedia => {
-                self.library.widgets.music_general_media = !self.library.widgets.music_general_media;
+                self.library.widgets.music_general_media =
+                    !self.library.widgets.music_general_media;
                 if let Some(mgr) = &mut self.widgets_overlay {
                     mgr.update_settings(&self.library.widgets);
                 }
@@ -1866,6 +1851,11 @@ impl App {
                     win_h,
                     &self.library.items,
                     &self.monitor_list,
+                    &self.library.assignments,
+                    self.worker.is_some(),
+                    self.surfaces
+                        .iter()
+                        .any(|s| s.state == PlaybackState::Paused),
                 );
                 if changed {
                     unsafe { f::InvalidateRect(self.hwnd, ptr::null(), 0) };
@@ -1895,6 +1885,8 @@ impl App {
                     win_h,
                     &self.library.items,
                     &self.monitor_list,
+                    &self.library.assignments,
+                    self.worker.is_some(),
                 );
                 self.execute_ui_action(action);
                 Some(0)
@@ -1914,6 +1906,7 @@ impl App {
                     win_w,
                     win_h,
                     &self.library.items,
+                    self.worker.is_some(),
                 );
                 self.execute_ui_action(action);
                 Some(0)

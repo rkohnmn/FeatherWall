@@ -2,7 +2,7 @@
 use super::draw::{self, UiRect};
 use super::theme::{Fonts, Theme};
 use super::{LibraryFilter, NavTab, UiState};
-use crate::core::{DateFormat, GreetingMode, LibraryItem, MediaKind, Profile, WidgetPosition, WidgetSettings};
+use crate::core::{DateFormat, GreetingMode, LibraryItem, MediaKind, Profile, Settings, WidgetPosition, WidgetSettings};
 use crate::win::desktop::Monitor;
 use crate::win::ffi as f;
 
@@ -21,6 +21,7 @@ pub struct ViewContext<'a> {
     pub worker_progress: u8,
     pub worker_status: &'a str,
     pub widgets: &'a WidgetSettings,
+    pub settings: &'a Settings,
 }
 
 pub fn render_shell(
@@ -1751,7 +1752,7 @@ fn render_settings(
         c1.x + 18,
         y1,
         card_w - 36,
-        false,
+        ctx.settings.start_windows,
         "Start FeatherWall with Windows",
         ui.hovered_btn_id == Some("set_autostart"),
         theme,
@@ -1817,7 +1818,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        true,
+        ctx.settings.pause_fullscreen,
         "Pause when fullscreen app or game is active",
         ui.hovered_btn_id == Some("set_pause_fs"),
         theme,
@@ -1829,7 +1830,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        false,
+        ctx.settings.pause_maximized,
         "Pause behind maximized windows",
         ui.hovered_btn_id == Some("set_pause_max"),
         theme,
@@ -1841,7 +1842,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        false,
+        ctx.settings.pause_battery,
         "Pause when running on battery power",
         ui.hovered_btn_id == Some("set_pause_bat"),
         theme,
@@ -1853,7 +1854,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        true,
+        ctx.settings.pause_saver,
         "Pause in Windows Battery Saver mode",
         ui.hovered_btn_id == Some("set_pause_sav"),
         theme,
@@ -1865,7 +1866,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        true,
+        ctx.settings.pause_remote,
         "Pause during Remote Desktop sessions",
         ui.hovered_btn_id == Some("set_pause_rdp"),
         theme,
@@ -1877,7 +1878,7 @@ fn render_settings(
         c2.x + 18,
         y2,
         card_w - 36,
-        true,
+        ctx.settings.adaptive,
         "Adaptive battery policy (Ultra Eco on battery)",
         ui.hovered_btn_id == Some("set_adaptive"),
         theme,

@@ -634,6 +634,13 @@ mod tests {
         assert_eq!(p.kind, Some(MediaKind::Still));
     }
     #[test]
+    fn jpeg_pipe_is_still() {
+        let text = "[STREAM]\ncodec_name=mjpeg\ncodec_type=video\nwidth=64\nheight=64\npix_fmt=yuvj420p\nr_frame_rate=25/1\navg_frame_rate=25/1\nnb_frames=N/A\n[/STREAM]\n[FORMAT]\nformat_name=jpeg_pipe\nduration=N/A\n[/FORMAT]";
+        let p = parse_probe(text).unwrap();
+        assert_eq!(p.kind, Some(MediaKind::Still));
+        assert_eq!(p.width, 64);
+    }
+    #[test]
     fn reject_invalid() {
         assert!(parse_probe("[FORMAT]\nformat_name=mp3\n[/FORMAT]").is_err());
     }

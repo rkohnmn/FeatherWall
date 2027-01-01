@@ -1,8 +1,12 @@
 //! Event handling and interaction logic for FeatherWall Fluent UI.
 use super::draw::UiRect;
 use super::{LibraryFilter, NavTab, UiState};
-use crate::core::{DateFormat, GreetingMode, LibraryItem, MediaKind, Profile, WidgetDisplayTarget, WidgetPosition};
+use crate::core::{
+    self, DateFormat, GreetingMode, LibraryItem, MediaKind, Profile, WidgetDisplayTarget,
+    WidgetPosition,
+};
 use crate::win::desktop::Monitor;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiAction {
@@ -30,6 +34,7 @@ pub enum UiAction {
     ToggleWidgetsMaster,
     ToggleClock,
     ToggleClock24h,
+    SetClock24Hour(bool),
     ToggleClockSeconds,
     SetClockSize(u32),
     SetClockColor(u32),
@@ -54,6 +59,35 @@ pub enum UiAction {
 
 use std::path::PathBuf;
 
+fn visible_library_items<'a>(ui: &UiState, items: &'a [LibraryItem]) -> Vec<&'a LibraryItem> {
+    items
+        .iter()
+        .filter(|item| match ui.filter {
+            LibraryFilter::All => true,
+            LibraryFilter::Videos => item.kind == MediaKind::Video,
+            LibraryFilter::Stills => item.kind == MediaKind::Still,
+        })
+        .filter(|item| core::title_matches_search(&item.title, &ui.search_query))
+        .collect()
+}
+
+fn library_grid_top(content_y: i32, worker_active: bool) -> i32 {
+    let mut grid_top = content_y + 28 + 14;
+    if worker_active {
+        grid_top += 42 + 12;
+    }
+    grid_top
+}
+
+fn home_has_active_wallpaper(monitors: &[Monitor], assignments: &BTreeMap<String, String>) -> bool {
+    let primary = monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| monitors.first());
+    primary.and_then(|m| assignments.get(&m.device)).is_some()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn handle_mouse_move(
     ui: &mut UiState,
     px: i32,
@@ -62,6 +96,9 @@ pub fn handle_mouse_move(
     win_h: i32,
     items: &[LibraryItem],
     monitors: &[Monitor],
+    assignments: &BTreeMap<String, String>,
+    worker_active: bool,
+    paused: bool,
 ) -> bool {
     let prev_hover_nav = ui.hovered_nav;
     let prev_hover_btn = ui.hovered_btn_id;
@@ -133,17 +170,24 @@ pub fn handle_mouse_move(
             let details_x = hero_rect.x + 260 + 44;
             let ctrl_y = hero_rect.y + 138;
 
-            let btn_pause = UiRect::new(details_x, ctrl_y, 145, 34);
-            if btn_pause.contains(px, py) {
-                ui.hovered_btn_id = Some("home_pause");
-            }
-            let btn_stop = UiRect::new(details_x + 155, ctrl_y, 100, 34);
-            if btn_stop.contains(px, py) {
-                ui.hovered_btn_id = Some("home_stop");
-            }
-            let btn_lib = UiRect::new(details_x + 265, ctrl_y, 140, 34);
-            if btn_lib.contains(px, py) {
-                ui.hovered_btn_id = Some("home_open_library");
+            if home_has_active_wallpaper(monitors, assignments) {
+                let btn_pause = UiRect::new(details_x, ctrl_y, 145, 34);
+                if btn_pause.contains(px, py) {
+                    ui.hovered_btn_id = Some(if paused { "home_resume" } else { "home_pause" });
+                }
+                let btn_stop = UiRect::new(details_x + 155, ctrl_y, 100, 34);
+                if btn_stop.contains(px, py) {
+                    ui.hovered_btn_id = Some("home_stop");
+                }
+                let btn_lib = UiRect::new(details_x + 265, ctrl_y, 140, 34);
+                if btn_lib.contains(px, py) {
+                    ui.hovered_btn_id = Some("home_open_library");
+                }
+            } else {
+                let btn_pick = UiRect::new(details_x, ctrl_y, 160, 34);
+                if btn_pick.contains(px, py) {
+                    ui.hovered_btn_id = Some("home_open_library");
+                }
             }
 
             // Recent items row hover
@@ -177,15 +221,24 @@ pub fn handle_mouse_move(
 
             let detail_w = 285;
             let grid_w = content_rect.w - detail_w - 18;
-            let grid_top = content_rect.y + 28 + 14;
+            let grid_top = library_grid_top(content_rect.y, worker_active);
+            if worker_active {
+                let banner_y = content_rect.y + 28 + 14;
+                let cancel_btn =
+                    UiRect::new(content_rect.x + content_rect.w - 95, banner_y + 8, 85, 26);
+                if cancel_btn.contains(px, py) {
+                    ui.hovered_btn_id = Some("lib_cancel_worker");
+                }
+            }
 
             // Grid cards hover
             let card_gap = 14;
             let cols = if grid_w > 540 { 3 } else { 2 };
             let card_w = (grid_w - (cols - 1) * card_gap) / cols;
             let card_h = 195;
+            let filtered_items = visible_library_items(ui, items);
 
-            for idx in 0..items.len() {
+            for idx in 0..filtered_items.len() {
                 let col = (idx as i32) % cols;
                 let row = (idx as i32) / cols;
                 let card_x = content_rect.x + col * (card_w + card_gap);
@@ -437,6 +490,7 @@ pub fn handle_mouse_move(
         || prev_hover_item != ui.hovered_item_idx
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_click(
     ui: &mut UiState,
     px: i32,
@@ -445,6 +499,8 @@ pub fn handle_click(
     win_h: i32,
     items: &[LibraryItem],
     monitors: &[Monitor],
+    assignments: &BTreeMap<String, String>,
+    worker_active: bool,
 ) -> UiAction {
     // 1. Modal clicks intercept everything
     if let Some(id) = ui.confirm_delete.clone() {
@@ -510,18 +566,26 @@ pub fn handle_click(
             let details_x = hero_rect.x + 260 + 44;
             let ctrl_y = hero_rect.y + 138;
 
-            let btn_pause = UiRect::new(details_x, ctrl_y, 145, 34);
-            if btn_pause.contains(px, py) {
-                return UiAction::TogglePause;
-            }
-            let btn_stop = UiRect::new(details_x + 155, ctrl_y, 100, 34);
-            if btn_stop.contains(px, py) {
-                return UiAction::Stop;
-            }
-            let btn_lib = UiRect::new(details_x + 265, ctrl_y, 140, 34);
-            if btn_lib.contains(px, py) {
-                ui.current_tab = NavTab::Library;
-                return UiAction::None;
+            if home_has_active_wallpaper(monitors, assignments) {
+                let btn_pause = UiRect::new(details_x, ctrl_y, 145, 34);
+                if btn_pause.contains(px, py) {
+                    return UiAction::TogglePause;
+                }
+                let btn_stop = UiRect::new(details_x + 155, ctrl_y, 100, 34);
+                if btn_stop.contains(px, py) {
+                    return UiAction::Stop;
+                }
+                let btn_lib = UiRect::new(details_x + 265, ctrl_y, 140, 34);
+                if btn_lib.contains(px, py) {
+                    ui.current_tab = NavTab::Library;
+                    return UiAction::None;
+                }
+            } else {
+                let btn_pick = UiRect::new(details_x, ctrl_y, 160, 34);
+                if btn_pick.contains(px, py) {
+                    ui.current_tab = NavTab::Library;
+                    return UiAction::None;
+                }
             }
 
             // Recent item click
@@ -558,7 +622,15 @@ pub fn handle_click(
 
             let detail_w = 285;
             let grid_w = content_rect.w - detail_w - 18;
-            let grid_top = content_rect.y + 28 + 14;
+            let grid_top = library_grid_top(content_rect.y, worker_active);
+            if worker_active {
+                let banner_y = content_rect.y + 28 + 14;
+                let cancel_btn =
+                    UiRect::new(content_rect.x + content_rect.w - 95, banner_y + 8, 85, 26);
+                if cancel_btn.contains(px, py) {
+                    return UiAction::CancelWorker;
+                }
+            }
 
             // Grid card click
             let card_gap = 14;
@@ -566,14 +638,7 @@ pub fn handle_click(
             let card_w = (grid_w - (cols - 1) * card_gap) / cols;
             let card_h = 195;
 
-            let filtered_items: Vec<&LibraryItem> = items
-                .iter()
-                .filter(|item| match ui.filter {
-                    LibraryFilter::All => true,
-                    LibraryFilter::Videos => item.kind == MediaKind::Video,
-                    LibraryFilter::Stills => item.kind == MediaKind::Still,
-                })
-                .collect();
+            let filtered_items = visible_library_items(ui, items);
 
             for (idx, item) in filtered_items.iter().enumerate() {
                 let col = (idx as i32) % cols;
@@ -770,10 +835,10 @@ pub fn handle_click(
             }
             ly += 28;
             if UiRect::new(c_left.x + 18, ly, 100, 26).contains(px, py) {
-                return UiAction::ToggleClock24h;
+                return UiAction::SetClock24Hour(true);
             }
             if UiRect::new(c_left.x + 124, ly, 105, 26).contains(px, py) {
-                return UiAction::ToggleClock24h;
+                return UiAction::SetClock24Hour(false);
             }
             if UiRect::new(c_left.x + 235, ly, 105, 26).contains(px, py) {
                 return UiAction::ToggleClockSeconds;
@@ -887,6 +952,7 @@ pub fn handle_click(
     UiAction::None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_double_click(
     ui: &mut UiState,
     px: i32,
@@ -894,6 +960,7 @@ pub fn handle_double_click(
     win_w: i32,
     _win_h: i32,
     items: &[LibraryItem],
+    worker_active: bool,
 ) -> UiAction {
     if ui.current_tab == NavTab::Library {
         let sidebar_w = 220;
@@ -902,14 +969,15 @@ pub fn handle_double_click(
         let content_w = win_w - content_x - 24;
         let detail_w = 285;
         let grid_w = content_w - detail_w - 18;
-        let grid_top = content_y + 28 + 14;
+        let grid_top = library_grid_top(content_y, worker_active);
 
         let card_gap = 14;
         let cols = if grid_w > 540 { 3 } else { 2 };
         let card_w = (grid_w - (cols - 1) * card_gap) / cols;
         let card_h = 195;
+        let filtered_items = visible_library_items(ui, items);
 
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, item) in filtered_items.iter().enumerate() {
             let col = (idx as i32) % cols;
             let row = (idx as i32) / cols;
             let card_x = content_x + col * (card_w + card_gap);
@@ -936,4 +1004,164 @@ pub fn handle_scroll(ui: &mut UiState, delta: i32) -> bool {
         return prev != ui.library_scroll_y;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{LibraryItem, MediaKind, Profile};
+    use std::path::PathBuf;
+
+    fn sample_item(id: &str, title: &str, kind: MediaKind) -> LibraryItem {
+        LibraryItem {
+            id: id.into(),
+            title: title.into(),
+            original: PathBuf::from("C:\\src"),
+            asset: PathBuf::from("C:\\asset"),
+            kind,
+            profile: Profile::Balanced,
+            source_width: 1920,
+            source_height: 1080,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            duration: 1.0,
+            bytes: 100,
+            imported_at: 1,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn settings_pause_checkbox_emits_matching_toggle_key() {
+        let mut ui = UiState::new(true);
+        ui.current_tab = NavTab::Settings;
+        let monitors = [];
+        let assignments = BTreeMap::new();
+        // Settings pause-fullscreen checkbox sits on the right card.
+        let action = handle_click(
+            &mut ui,
+            670,
+            130,
+            1040,
+            720,
+            &[],
+            &monitors,
+            &assignments,
+            false,
+        );
+        assert_eq!(action, UiAction::ToggleSetting("pause_fullscreen"));
+    }
+
+    #[test]
+    fn library_click_respects_search_and_kind_filters() {
+        let mut ui = UiState::new(true);
+        ui.current_tab = NavTab::Library;
+        ui.filter = LibraryFilter::Stills;
+        ui.search_query = "forest".into();
+        let items = vec![
+            sample_item("vid", "Night City", MediaKind::Video),
+            sample_item("still", "Forest Lake", MediaKind::Still),
+        ];
+        let monitors = [];
+        let assignments = BTreeMap::new();
+        let content_x = 220 + 24;
+        let content_y = 60 + 20;
+        let grid_top = library_grid_top(content_y, false);
+        let action = handle_click(
+            &mut ui,
+            content_x + 10,
+            grid_top + 10,
+            1040,
+            720,
+            &items,
+            &monitors,
+            &assignments,
+            false,
+        );
+        assert_eq!(action, UiAction::None);
+        assert_eq!(ui.selected_item_id.as_deref(), Some("still"));
+    }
+
+    #[test]
+    fn library_cancel_button_stops_active_import() {
+        let mut ui = UiState::new(true);
+        ui.current_tab = NavTab::Library;
+        let monitors = [];
+        let assignments = BTreeMap::new();
+        let content_x = 220 + 24;
+        let content_w = 1040 - content_x - 24;
+        let banner_y = 60 + 20 + 28 + 14;
+        let action = handle_click(
+            &mut ui,
+            content_x + content_w - 50,
+            banner_y + 16,
+            1040,
+            720,
+            &[],
+            &monitors,
+            &assignments,
+            true,
+        );
+        assert_eq!(action, UiAction::CancelWorker);
+    }
+
+    #[test]
+    fn empty_home_library_button_opens_library() {
+        let mut ui = UiState::new(true);
+        ui.current_tab = NavTab::Home;
+        let monitors = [];
+        let assignments = BTreeMap::new();
+        let details_x = (220 + 24) + 260 + 44;
+        let ctrl_y = (60 + 20) + 138;
+        let action = handle_click(
+            &mut ui,
+            details_x + 10,
+            ctrl_y + 10,
+            1040,
+            720,
+            &[],
+            &monitors,
+            &assignments,
+            false,
+        );
+        assert_eq!(action, UiAction::None);
+        assert_eq!(ui.current_tab, NavTab::Library);
+    }
+
+    #[test]
+    fn clock_mode_buttons_set_explicit_hour_format() {
+        let mut ui = UiState::new(true);
+        ui.current_tab = NavTab::Widgets;
+        let monitors = [];
+        let assignments = BTreeMap::new();
+        let content_x = 220 + 24;
+        let content_y = 60 + 20;
+        let grid_y = content_y + 135 + 14;
+        let ly = grid_y + 42 + 26 + 28;
+        let action_24 = handle_click(
+            &mut ui,
+            content_x + 30,
+            ly + 8,
+            1040,
+            720,
+            &[],
+            &monitors,
+            &assignments,
+            false,
+        );
+        assert_eq!(action_24, UiAction::SetClock24Hour(true));
+        let action_12 = handle_click(
+            &mut ui,
+            content_x + 140,
+            ly + 8,
+            1040,
+            720,
+            &[],
+            &monitors,
+            &assignments,
+            false,
+        );
+        assert_eq!(action_12, UiAction::SetClock24Hour(false));
+    }
 }
